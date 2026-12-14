@@ -6,6 +6,7 @@ const cors = require('cors')
 const bcrypt = require('bcrypt')
 const jwt = require('jsonwebtoken')
 const cookieParser = require('cookie-parser')
+const nodemailer = require('nodemailer')
 
 // Neon DB接続用のライブラリを追加
 const { neon } = require('@neondatabase/serverless')
@@ -25,6 +26,7 @@ app.use(cors({
   origin: process.env.FRONTEND_ORIGIN,
   credentials: true
 }))
+app.use('/api/articles/submissions', express.json({ limit: '22mb' }))
 app.use(express.json())
 
 /*
@@ -210,6 +212,137 @@ app.get('/api/auth/member', async (req, res) => { // ★ async を追加
     res.status(403).json({ error: '認証トークンが無効です。' });
   }
 });
+
+app.post('/api/articles/submissions', async (req, res) => {
+  const authHeader = req.get('authorization')
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ message: 'サインインが必要です。' })
+  }
+
+  if (!process.env.JWT_SECRET) {
+    return res.status(503).json({ message: '記事投稿APIの認証設定がありません。' })
+  }
+
+  let payload
+  try {
+    payload = jwt.verify(authHeader.slice('Bearer '.length), process.env.JWT_SECRET)
+  } catch {
+    return res.status(401).json({ message: '認証トークンが無効です。' })
+  }
+
+  if (!payload || typeof payload !== 'object' || typeof payload.email !== 'string') {
+    return res.status(401).json({ message: '認証トークンが無効です。' })
+  }
+
+  const allowedEmails = (process.env.ARTICLE_SUBMISSION_ALLOWED_EMAILS || '')
+    .split(',')
+    .map(email => email.trim().toLowerCase())
+    .filter(Boolean)
+
+  if (allowedEmails.length === 0) {
+    return res.status(503).json({ message: '記事投稿者の許可リストが設定されていません。' })
+  }
+  if (!allowedEmails.includes(payload.email.toLowerCase())) {
+    return res.status(403).json({ message: '記事投稿の権限がありません。' })
+  }
+
+  const { title, slug, markdown, images } = req.body || {}
+  if (
+    typeof title !== 'string' ||
+    !title.trim() ||
+    title.length > 120 ||
+    /[\r\n]/.test(title) ||
+    typeof slug !== 'string' ||
+    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) ||
+    typeof markdown !== 'string' ||
+    !markdown.trim() ||
+    Buffer.byteLength(markdown, 'utf8') > 80000
+  ) {
+    return res.status(400).json({ message: '記事の内容を確認してください。' })
+  }
+
+  const imageMimeExtensions = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/gif': 'gif',
+    'image/webp': 'webp',
+    'image/avif': 'avif'
+  }
+  const allowedImageName = new RegExp(`^${slug}-(?:000|[1-4])\\.(?:jpg|png|gif|webp|avif)$`)
+  const base64Pattern = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+  if (!Array.isArray(images) || images.length > 5) {
+    return res.status(400).json({ message: '画像ファイルを確認してください。' })
+  }
+
+  const imageAttachments = []
+  const imageNames = new Set()
+  let totalImageBytes = 0
+  for (const image of images) {
+    if (
+      !image ||
+      typeof image !== 'object' ||
+      typeof image.filename !== 'string' ||
+      !allowedImageName.test(image.filename) ||
+      imageNames.has(image.filename) ||
+      typeof image.contentType !== 'string' ||
+      imageMimeExtensions[image.contentType] !== image.filename.split('.').pop() ||
+      typeof image.content !== 'string' ||
+      !base64Pattern.test(image.content)
+    ) {
+      return res.status(400).json({ message: '画像ファイルを確認してください。' })
+    }
+
+    const content = Buffer.from(image.content, 'base64')
+    if (!content.length || content.toString('base64') !== image.content) {
+      return res.status(400).json({ message: '画像ファイルを確認してください。' })
+    }
+    totalImageBytes += content.length
+    if (totalImageBytes > 15 * 1024 * 1024) {
+      return res.status(400).json({ message: '画像の合計サイズは15MB以内にしてください。' })
+    }
+
+    imageNames.add(image.filename)
+    imageAttachments.push({
+      filename: image.filename,
+      content,
+      contentType: image.contentType
+    })
+  }
+
+  const { GMAIL_USER, GMAIL_APP_PASSWORD, ARTICLE_EMAIL_TO } = process.env
+  if (!GMAIL_USER || !GMAIL_APP_PASSWORD || !ARTICLE_EMAIL_TO) {
+    return res.status(503).json({ message: '記事投稿メールの設定がありません。' })
+  }
+
+  const transporter = nodemailer.createTransport({
+    service: 'gmail',
+    auth: {
+      user: GMAIL_USER,
+      pass: GMAIL_APP_PASSWORD
+    }
+  })
+
+  try {
+    await transporter.sendMail({
+      from: GMAIL_USER,
+      to: ARTICLE_EMAIL_TO,
+      subject: `記事投稿: ${title.trim()}`,
+      text: `記事「${title.trim()}」が投稿されました。\n投稿者: ${payload.email}`,
+      attachments: [
+        {
+          filename: `${slug}.md`,
+          content: markdown,
+          contentType: 'text/markdown; charset=utf-8'
+        },
+        ...imageAttachments
+      ]
+    })
+    return res.status(202).json({ message: '記事と画像をメールで送信しました。' })
+  } catch (error) {
+    console.error('Article submission email failed:', error)
+    return res.status(502).json({ message: '記事メールの送信に失敗しました。' })
+  }
+})
 
 // 名前の変更 (新規追加)
 app.put('/api/auth/customer', async (req, res) => {
