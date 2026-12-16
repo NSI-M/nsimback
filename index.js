@@ -234,17 +234,17 @@ app.post('/api/articles/submissions', async (req, res) => {
     return res.status(401).json({ message: '認証トークンが無効です。' })
   }
 
-  const allowedEmails = (process.env.ARTICLE_SUBMISSION_ALLOWED_EMAILS || '')
-    .split(',')
-    .map(email => email.trim().toLowerCase())
-    .filter(Boolean)
+  //const allowedEmails = (process.env.ARTICLE_SUBMISSION_ALLOWED_EMAILS || '')
+  //  .split(',')
+  //  .map(email => email.trim().toLowerCase())
+  //  .filter(Boolean)
 
-  if (allowedEmails.length === 0) {
-    return res.status(503).json({ message: '記事投稿者の許可リストが設定されていません。' })
-  }
-  if (!allowedEmails.includes(payload.email.toLowerCase())) {
-    return res.status(403).json({ message: '記事投稿の権限がありません。' })
-  }
+  //if (allowedEmails.length === 0) {
+  //  return res.status(503).json({ message: '記事投稿者の許可リストが設定されていません。' })
+  //}
+  //if (!allowedEmails.includes(payload.email.toLowerCase())) {
+  //  return res.status(403).json({ message: '記事投稿の権限がありません。' })
+  //}
 
   const { title, slug, markdown, images } = req.body || {}
   if (
